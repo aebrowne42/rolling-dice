@@ -1,0 +1,4 @@
+{
+  "name": "rolling-dice",
+  "startScene": "scenes/main.scene.json"
+}
