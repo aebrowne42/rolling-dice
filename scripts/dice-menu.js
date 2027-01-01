@@ -17,6 +17,8 @@ const STYLE = `<style>
   #ui .dice-menu button.on, #ui .dice-menu button.roll { background: #f0b93a; color: #2a1a08; }
   #ui .dice-menu button.roll { width: 130px; height: 54px; font-size: 21px; }
   #ui .dice-menu button.roll:hover { background: #ffd069; }
+  #ui .dice-result { max-width: calc(100vw - 150px); box-sizing: border-box; } /* leaves room for the cog (dice-settings.js) */
+  #ui.light-table .dice-result { padding: 8px 18px; background: rgba(20, 14, 10, 0.85); border-radius: 14px; }
   #ui .dice-result .total { font-size: 46px; line-height: 1.1; }
   #ui .dice-result .each { font-size: 17px; }
 </style>`;

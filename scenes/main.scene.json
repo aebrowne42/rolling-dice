@@ -53,6 +53,24 @@
           "file": "scripts/dice-menu.js"
         }
       ]
+    },
+    {
+      "id": "notepad",
+      "name": "Notepad",
+      "scripts": [
+        {
+          "file": "scripts/notepad.js"
+        }
+      ]
+    },
+    {
+      "id": "settings",
+      "name": "Settings",
+      "scripts": [
+        {
+          "file": "scripts/dice-settings.js"
+        }
+      ]
     }
   ]
 }

@@ -39,6 +39,26 @@ const DOTS = {
   6: [[-1, -1], [1, 1], [-1, 1], [1, -1], [-1, 0], [1, 0]],
 };
 
+// How well one color can be seen on another: 1 is not at all, 21 is black on white. From 3 on, big numbers are easy to read.
+export function contrast(one, other) {
+  const light = [one, other].map((color) => {
+    const { r, g, b } = new THREE.Color(color);
+    return r * 0.2126 + g * 0.7152 + b * 0.0722 + 0.05; // eyes see green best and blue worst
+  });
+  return Math.max(...light) / Math.min(...light);
+}
+
+const DARK = '#2a1a08', LIGHT = '#fff6e0'; // for numbers that would be hard to read otherwise
+
+// Fonts differ a lot in size. This measures one, so that its numbers get as tall as those of the others, and not too wide for a die.
+function fitFont(pen, font) {
+  const css = (size) => `${font === 'Arial' ? 'bold ' : ''}${size}px "${font}", Arial, sans-serif`;
+  pen.font = css(100);
+  const { actualBoundingBoxAscent: above, actualBoundingBoxDescent: below } = pen.measureText('0123456789');
+  const size = Math.min(72 / (above + below), 125 / pen.measureText('20').width);
+  return { css: (height) => css(height * size), middle: (above - below) / 200 * size };
+}
+
 // Opposite sides add up to the same number, like on real dice (1 is across from 6).
 function numberSides(sides) {
   const numbers = [];
@@ -54,7 +74,7 @@ function numberSides(sides) {
   return numbers;
 }
 
-function buildDie(count, color, ink) {
+function buildDie(count, color, ink, fontName) {
   const shape = SHAPES[count];
   const corners = shape.corners.map((c) => new THREE.Vector3(...c));
   const biggest = Math.max(...corners.map((c) => c.length()));
@@ -73,6 +93,10 @@ function buildDie(count, color, ink) {
   pen.fillRect(0, 0, canvas.width, canvas.height);
   pen.textAlign = 'center';
   pen.textBaseline = 'alphabetic';
+  pen.lineJoin = 'round';
+  const font = fitFont(pen, fontName);
+  // Numbers in nearly the same color as the dice get an outline.
+  const outline = contrast(ink, color) < 3 && (contrast(LIGHT, color) > contrast(DARK, color) ? LIGHT : DARK);
 
   const positions = [], normals = [], uvs = [];
   const rest = {}; // for each number: how the die is turned when that number is on top
@@ -116,23 +140,28 @@ function buildDie(count, color, ink) {
       }
     }
 
-    // A light line along the edges, so the shape is easy to see.
+    // A light line along the edges, so the shape is easy to see. On light dice it is a dark one.
     pen.beginPath();
     flat.forEach(({ px, py }) => pen.lineTo(px, py));
     pen.closePath();
-    pen.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+    pen.strokeStyle = contrast('#ffffff', color) < 3 ? 'rgba(0, 0, 0, 0.25)' : 'rgba(255, 255, 255, 0.35)';
     pen.lineWidth = 7;
     pen.stroke();
 
     pen.fillStyle = ink;
+    if (outline) pen.strokeStyle = outline;
     const write = (text, x, y, height, turn = 0) => {
       pen.save();
       pen.translate(x, y);
       pen.rotate(turn);
-      pen.font = `bold ${height}px Arial, sans-serif`;
-      pen.fillText(text, 0, height * 0.36);
+      pen.font = font.css(height);
+      pen.lineWidth = height * 0.14;
       // 6 and 9 look the same upside down, so they get a line below them.
-      if (count > 8 && (text === '6' || text === '9')) pen.fillRect(-height * 0.27, height * 0.46, height * 0.54, height * 0.08);
+      const line = count > 8 && (text === '6' || text === '9') && [-height * 0.27, height * 0.46, height * 0.54, height * 0.08];
+      if (outline) pen.strokeText(text, 0, height * font.middle);
+      if (outline && line) pen.strokeRect(...line);
+      pen.fillText(text, 0, height * font.middle);
+      if (line) pen.fillRect(...line);
       pen.restore();
     };
 
@@ -150,6 +179,7 @@ function buildDie(count, color, ink) {
       for (const [x, y] of DOTS[number]) {
         pen.beginPath();
         pen.arc(cx + x * CELL * 0.18, cy + y * CELL * 0.18, CELL * 0.065, 0, Math.PI * 2);
+        if (outline) pen.stroke();
         pen.fill();
       }
     } else {
@@ -186,12 +216,16 @@ function buildDie(count, color, ink) {
 // Falls and hops: from, to (parts of the throw, 0 to 1) and how high. The first one starts halfway, already falling.
 const HOPS = [[-0.38, 0.38, 5], [0.38, 0.62, 1.3], [0.62, 0.77, 0.45], [0.77, 0.86, 0.12]];
 const UP = new THREE.Vector3(0, 1, 0);
+
+// Notes that sound nice together in any order, so a handful of dice makes a little tune.
+const NOTES = [523, 587, 659, 784, 880, 1047, 1175, 1319];
 const turn = (axis, angle) => new THREE.Quaternion().setFromAxisAngle(axis, angle);
 
 export default class DiceTable extends Script {
   static props = {
     diceColor: '#b3202a',
     numberColor: '#fff6e0',
+    numberFont: 'Arial',  // or the name of a file in assets/fonts, without .woff2
     rollTime: 1.7,        // seconds
     throwDistance: 13,    // metres; long enough to start out of view
     areaWide: 12,         // the part of the mat that dice may lie on
@@ -204,7 +238,8 @@ export default class DiceTable extends Script {
   dice = [];
   rolling = false;
   clock = 0;
-  lastClack = 0;
+  lastPop = 0;
+  pickedInk = ''; // the color the player picked for the numbers, if any
 
   // Puts dice on the mat without rolling, highest number on top.
   lay(count, sides) {
@@ -219,14 +254,35 @@ export default class DiceTable extends Script {
     this.place(count, sides, () => Math.floor(Math.random() * sides) + 1);
     this.onDone = onDone;
     this.clock = 0;
-    this.lastClack = -1;
+    this.lastPop = -1;
     this.rolling = true;
     for (const die of this.dice) this.pose(die, 0);
   }
 
+  // Gives the dice another look (diceColor, pickedInk or numberFont), also the ones on the mat.
+  // They stay where they are, even in the middle of a throw.
+  dress(look) {
+    Object.assign(this, look);
+    for (const [sides, { material }] of Object.entries(this.shapes)) {
+      const { map } = this.build(Number(sides)).material; // only the picture of the new die is needed
+      material.map.dispose();
+      material.map = map;
+    }
+  }
+
+  // The color of the numbers: what the player picked, or else numberColor. When that one is hard to read on these dice it becomes dark or light.
+  get ink() {
+    return this.pickedInk || [this.numberColor, DARK, LIGHT].find((c) => contrast(c, this.diceColor) >= 3);
+  }
+
+  build(sides) {
+    return buildDie(sides, this.diceColor, this.ink, this.numberFont);
+  }
+
   place(count, sides, chooseNumber) {
+    this.sides = sides;
     for (const die of this.dice) this.object.node.remove(die.mesh);
-    const shape = (this.shapes[sides] ??= buildDie(sides, this.diceColor, this.numberColor));
+    const shape = (this.shapes[sides] ??= this.build(sides));
 
     // Try every number of columns and keep the one that leaves most room for each die, or the same room in fewer rows.
     let columns = 1, rows = count, room = 0;
@@ -260,6 +316,7 @@ export default class DiceTable extends Script {
         tumble: random(4, 8),
         time: this.rollTime * random(0.85, 1.15),
         hop: 0,
+        note: Math.floor(random(0, 5)),
       };
     });
   }
@@ -282,7 +339,7 @@ export default class DiceTable extends Script {
     }
     if (hop !== die.hop) {
       die.hop = hop;
-      if (this.rolling) this.clack(hop);
+      if (this.rolling) this.pop(die);
     }
 
     // The lowest corner touches the table, however the die is turned.
@@ -291,12 +348,22 @@ export default class DiceTable extends Script {
     mesh.position.y = height - lowest;
   }
 
-  // The tick of a die hitting the table. Not too many at once, or it becomes noise.
-  clack(hop) {
-    if (this.clock - this.lastClack < 0.04) return;
-    this.lastClack = this.clock;
-    const softer = hop < 0 ? 0.25 : 1 / hop;
-    audio.beep({ from: random(700, 1100), to: 180, time: 0.05, wave: 'triangle', volume: this.volume * softer });
+  // A die hitting the table goes "bloop", like a bubble: a soft tone that slides up. With every hop it gets softer and one note higher.
+  // Not too many at once, or it becomes noise.
+  pop({ hop, note }) {
+    if (this.clock - this.lastPop < 0.05) return;
+    this.lastPop = this.clock;
+    const hops = hop < 0 ? HOPS.length : hop;
+    const pitch = NOTES[note + hops - 1];
+    audio.beep({ from: pitch * 0.6, to: pitch * 1.2, time: 0.13, wave: 'sine', volume: this.volume / hops });
+  }
+
+  // A little music box when all dice lie still.
+  sparkle() {
+    [1047, 1319, 1568, 2093].forEach((pitch, i) => this.after(i * 0.08 + 0.01, () => {
+      audio.beep({ from: pitch, time: 0.45, wave: 'sine', volume: this.volume * 0.5 });
+      audio.beep({ from: pitch * 3, time: 0.12, wave: 'sine', volume: this.volume * 0.1 }); // the "ting" at the start of a note
+    }));
   }
 
   update(dt) {
@@ -305,6 +372,7 @@ export default class DiceTable extends Script {
     for (const die of this.dice) this.pose(die, Math.min(1, this.clock / die.time));
     if (this.dice.every((die) => this.clock >= die.time)) {
       this.rolling = false;
+      this.sparkle();
       this.onDone?.(this.dice.map((die) => die.number));
     }
   }
